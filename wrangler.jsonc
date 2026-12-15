@@ -30,7 +30,7 @@
   // 미디어 변환 컨테이너 (검열 입력 변환: 모든 이미지/영상 포맷 → clef-omni 규격)
   "containers": [
     {
-      "class_name": "MediaConverter",
+      "class_name": "MediaConverter-2",
       "scheduling_policy": "durable_object",
       "images": {
         "base": {
