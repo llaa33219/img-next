@@ -1,0 +1,57 @@
+{
+  // Cloudflare Workers 설정 (MediaConverter 컨테이너 포함)
+  "name": "img-next",
+  "main": "_worker.js",
+  "compatibility_date": "2026-12-13",
+  "observability": {
+    "enabled": true
+  },
+
+  // 정적 에셋 — _worker.js가 전 라우팅을 직접 처리하므로 Worker-first 필수 (기본 asset-first면 /script.min.js 등이 Worker를 우회). binding은 env.ASSETS.fetch용.
+  "assets": {
+    "directory": "./",
+    "binding": "ASSETS",
+    "run_worker_first": true
+  },
+
+  // Workers AI (clef-omni 검열)
+  "ai": {
+    "binding": "AI"
+  },
+
+  "r2_buckets": [
+    {
+      "binding": "IMAGES",
+      // R2 버킷 (사용자 지정 실제 버킷명)
+      "bucket_name": "my-image-bucket"
+    }
+  ],
+
+  // 미디어 변환 컨테이너 (검열 입력 변환: 모든 이미지/영상 포맷 → clef-omni 규격)
+  "containers": [
+    {
+      "class_name": "MediaConverter",
+      "scheduling_policy": "durable_object",
+      "images": {
+        "base": {
+          // placeholder — container/Dockerfile은 별도 에디터가 제공 (존재하지 않으면 배포 전 생성 필요)
+          "dockerfile": "./container/Dockerfile"
+        }
+      }
+    }
+  ],
+  "durable_objects": {
+    "bindings": [
+      {
+        "name": "MEDIA_CONVERTER",
+        "class_name": "MediaConverter"
+      }
+    ]
+  },
+  "exports": {
+    "MediaConverter": {
+      "type": "durable-object",
+      "storage": "sqlite"
+    }
+  }
+}

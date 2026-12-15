@@ -54,32 +54,6 @@ export async function generateUniqueCode(env, length = 8) {
 }
 
 /**
- * MP4 재생길이 간단 추출 함수
- * @param {File} file - MP4 파일
- * @returns {number|null} - 재생 시간(초) 또는 null
- */
-export async function getMP4Duration(file) {
-  try {
-    const buffer = await file.arrayBuffer();
-    const dv = new DataView(buffer);
-    const u = new Uint8Array(buffer);
-    
-    for (let i = 0; i < u.length - 4; i++) {
-      if (u[i] === 109 && u[i + 1] === 118 && u[i + 2] === 104 && u[i + 3] === 100) {
-        const vs = dv.getUint8(i - 4 + 8);
-        const ts = vs === 0 ? dv.getUint32(i - 4 + 20) : dv.getUint32(i - 4 + 28);
-        const du = vs === 0 ? dv.getUint32(i - 4 + 24) : (dv.getUint32(i - 4 + 32) * 2 ** 32 + dv.getUint32(i - 4 + 36));
-        return du / ts;
-      }
-    }
-    return null;
-  } catch (e) {
-    console.log("getMP4Duration error:", e);
-    return null;
-  }
-}
-
-/**
  * CORS 헤더 추가 함수
  * @param {Response} response - 원본 응답
  * @returns {Response} - CORS 헤더가 추가된 응답

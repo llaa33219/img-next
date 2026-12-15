@@ -2,18 +2,33 @@
 // Cloudflare Workers 메인 진입점
 // ==============================
 
-import { checkRateLimit, cleanupOldData } from './rate-limiter.js';
-import { handleUpload } from './upload-handler.js';
-import { addCorsHeaders, escapeHtml } from './utils.js';
-import { renderHTML, renderApiDocs } from './html-templates.js';
+import { checkRateLimit, checkChunkRateLimit, cleanupOldData } from './rate-limiter.js';
+import { handleUpload, handleChunkUpload } from './upload-handler.js';
+import { addCorsHeaders } from './utils.js';
+import { renderHTML, renderApiDocs, renderMediaTag } from './html-templates.js';
+
+export { MediaConverter } from './media-container.js';
 
 // ==============================
 // 전역: 중복 요청 관리 Map
 // ==============================
 const requestsInProgress = {};
+const CSP_POLICY = "default-src * chrome-extension: 'unsafe-inline' 'unsafe-eval' data: blob:; img-src * chrome-extension: data: blob:; media-src * chrome-extension: data: blob:;";
 
 export default {
   async fetch(request, env, ctx) {
+    const response = await handleRequest.call(this, request, env, ctx);
+    const headers = new Headers(response.headers);
+    headers.set('Content-Security-Policy', CSP_POLICY);
+    return new Response(response.body, {
+      status: response.status,
+      statusText: response.statusText,
+      headers
+    });
+  }
+};
+
+async function handleRequest(request, env, ctx) {
     // 주기적으로 메모리 정리 (10분마다)
     const now = Date.now();
     if (!this.lastCleanup || now - this.lastCleanup > 600000) {
@@ -47,6 +62,40 @@ export default {
       return await handlePostUpload(request, env, ctx, url, true);
     }
 
+    // 2-1) [POST] /upload/chunk => 대용량 청크 업로드 (50MB 단위 분할, R2 multipart — 마지막 청크에서 검열 후 complete)
+    else if (request.method === 'POST' && path === '/upload/chunk') {
+      // 청크 라우트도 레이트 리밋 적용 — 청크는 세션(uploadId) 단위로 제한한다 (요청 수 기반 단일 리밋은 10GB=205청크를 막으므로 사용하지 않음)
+      const clientIP = request.headers.get('CF-Connecting-IP') || 
+                      request.headers.get('X-Forwarded-For') || 
+                      request.headers.get('X-Real-IP') || 
+                      'unknown';
+      // 리밋 검사 전에 세션 식별자가 필요하므로 헤더가 없으면 여기서 거부한다
+      const uploadId = request.headers.get('X-Upload-Id');
+      if (!uploadId) {
+        return new Response(JSON.stringify({
+          success: false,
+          error: '청크 헤더가 올바르지 않습니다. (X-Upload-Id / X-Chunk-Index / X-Chunk-Total)'
+        }), {
+          status: 400,
+          headers: { 'Content-Type': 'application/json' }
+        });
+      }
+      const chunkRateLimitResult = checkChunkRateLimit(clientIP, uploadId);
+      if (chunkRateLimitResult.blocked) {
+        console.log(`[Rate Limit] 청크 IP ${clientIP} 차단됨: ${chunkRateLimitResult.reason}`);
+        return new Response(JSON.stringify({
+          success: false,
+          error: `보안상 업로드가 제한되었습니다. ${chunkRateLimitResult.reason}. ${chunkRateLimitResult.remainingTime}초 후 다시 시도하세요.`,
+          rateLimited: true,
+          remainingTime: chunkRateLimitResult.remainingTime
+        }), {
+          status: 429,
+          headers: { 'Content-Type': 'application/json' }
+        });
+      }
+      return await handleChunkUpload(request, env);
+    }
+
     // 3) [GET] /api => API 문서 제공
     else if (request.method === 'GET' && path === '/api') {
       return new Response(renderApiDocs(url.host), {
@@ -61,8 +110,7 @@ export default {
 
     // 5) 그 외 => 기본 정적 에셋
     return env.ASSETS.fetch(request);
-  }
-};
+}
 
 /**
  * POST 업로드 요청 처리 함수
@@ -153,6 +201,12 @@ async function handlePostUpload(request, env, ctx, url, isApiEndpoint) {
  * @returns {Response} - 응답 객체
  */
 async function handleGetRequest(request, env, url) {
+  // 보안: 검열 전 임시 청크(_chunk/)는 어떤 경로로도 접근 불가 — 단일/다중/raw/뷰어 전부 404
+  const decodedPath = decodeURIComponent(url.pathname.slice(1));
+  if (decodedPath.startsWith('_chunk/') || decodedPath.split(',').some(c => c.startsWith('_chunk/'))) {
+    return new Response('Not Found', { status: 404 });
+  }
+
   // 정적 파일 요청
   if (url.pathname.includes('.')) {
     return env.ASSETS.fetch(request);
@@ -216,12 +270,7 @@ async function handleGetRequest(request, env, url) {
     
     let mediaTags = "";
     for (const { code, object } of objects) {
-      const safeCode = escapeHtml(code);
-      if (object && object.httpMetadata?.contentType?.startsWith('video/')) {
-        mediaTags += `<video src="https://${url.host}/${safeCode}?raw=1" controls preload="auto"></video>\n`;
-      } else {
-        mediaTags += `<img src="https://${url.host}/${safeCode}?raw=1" alt="Uploaded Media">\n`;
-      }
+      mediaTags += renderMediaTag(code, object ? object.httpMetadata?.contentType : 'image/png', url.host);
     }
     
     return new Response(renderHTML(mediaTags, url.host), {
@@ -283,13 +332,7 @@ async function handleGetRequest(request, env, url) {
       const object = await env.IMAGES.get(key);
       if (!object) return new Response('Not Found', { status: 404 });
       
-      let mediaTag = "";
-      const safeKey = escapeHtml(key);
-      if (object.httpMetadata?.contentType?.startsWith('video/')) {
-        mediaTag = `<video src="https://${url.host}/${safeKey}?raw=1" controls preload="auto"></video>\n`;
-      } else {
-        mediaTag = `<img src="https://${url.host}/${safeKey}?raw=1" alt="Uploaded Media">\n`;
-      }
+      const mediaTag = renderMediaTag(key, object.httpMetadata?.contentType, url.host);
       return new Response(renderHTML(mediaTag, url.host), {
         headers: { 'Content-Type': 'text/html; charset=UTF-8' }
       });
