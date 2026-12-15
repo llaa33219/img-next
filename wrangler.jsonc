@@ -30,6 +30,8 @@
   // 미디어 변환 컨테이너 (검열 입력 변환: 모든 이미지/영상 포맷 → clef-omni 규격)
   "containers": [
     {
+      // 애플리케이션 이름 명시 — 자동 생성 이름(img-next-mediaconverter)이 계정 내 기존 애플리케이션과 충돌하는 것을 회피
+      "name": "img-next-mediaconverter-v2",
       "class_name": "MediaConverter",
       "scheduling_policy": "durable_object",
       "images": {
