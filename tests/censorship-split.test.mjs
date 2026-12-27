@@ -4,7 +4,7 @@ import { handleVideoCensorship } from '../censorship.js';
 
 const CATS = ['nudity','partial_nudity','violence','gore','drugs','hate',
               'harassment','self_harm','illegal','spam','child_exploitation','extremist'];
-const allFalse = () => Object.fromEntries(CATS.map(c=>[c,{type:'noul',noul:0.02}]));
+const allFalse = () => Object.fromEntries([...CATS, 'real_person_body', 'only_known_public_figures'].map(c=>[c,{type:'noul',noul:0.02}]));
 const oneBad  = () => ({...allFalse(), nudity:{type:'noul',noul:0.95}});
 
 let passed=0, failed=0;

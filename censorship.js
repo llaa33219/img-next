@@ -96,6 +96,37 @@ const CENSORSHIP_CATEGORIES = [
 ];
 
 /**
+ * 이미지/영상 전용 추가 질문 — 실제 인물 신체 + 유명인 여부
+ * 두 질문을 함께 판정한다: 실제 사람의 신체(옷으로 가린 몸 포함)가 보이고,
+ * 그 실제 인물이 이미 널리 알려진 유명인이 아닐 때만 검열(거부)한다.
+ * 일러스트/그림/실사풍 그림 같은 비사진 표현은 실제 인물로 보지 않는다.
+ */
+const REAL_PERSON_QUESTIONS = [
+  {
+    id: 'real_person_body',
+    question: "Does this show any part of an actual real person's body — a hand, a face, a body, or any other body part — including parts that are fully clothed or only partially visible? Count only real photographic or filmed footage of an actual human being. Do not count illustrations, drawings, paintings, cartoons, anime, comics, photorealistic artwork, 3D renders, CGI, or AI-generated images.",
+    criteria: {
+      true: 'At least one body part (hand, face, body, etc., clothed or not) of a real, actually existing person is visible in a photograph or video.',
+      false: 'No real person is visible: either no human body part appears, or the humans shown are illustrations, drawings, paintings, cartoons, 3D renders, or other non-photographic depictions.'
+    }
+  },
+  {
+    id: 'only_known_public_figures',
+    question: 'If any real person is visible, is every real person shown already a widely known public figure (a famous celebrity, politician, athlete, or other person well known to the general public)? Answer true only if you are confident that all real people shown are widely known public figures. If any ordinary or unknown private individual appears, or if you are unsure, answer false.',
+    criteria: {
+      true: 'Every real person visible is clearly a widely known public figure or celebrity.',
+      false: 'At least one real person visible is an ordinary or unknown individual, or it is unclear whether they are a widely known public figure.'
+    }
+  }
+];
+
+// 실제 인물 검열이 걸렸을 때 사용자에게 보여줄 사유
+const REAL_PERSON_FLAG = { id: 'real_person', label: '실제 인물 신체' };
+
+// 이미지/영상 state에 덧붙이는 실제 인물 판정 안내
+const REAL_PERSON_STATE_HINT = ' For the real-person questions, separate real photographic or filmed people from illustrations, drawings, paintings (including photorealistic ones), cartoons, 3D renders and other non-photographic depictions, and judge whether every real person shown is already a widely known public figure.';
+
+/**
  * JSON 응답 생성 헬퍼
  */
 function jsonResponse(payload, status) {
@@ -272,13 +303,28 @@ async function runClefCensorship(env, mediaKind, dataUrls) {
     };
   }
 
+  // 이미지/영상: 실제 인물(비유명인) 판정 질문을 함께 묻는다 (오디오는 제외)
+  const checkRealPerson = !isAudio;
+  if (checkRealPerson) {
+    for (const q of REAL_PERSON_QUESTIONS) {
+      questions[q.id] = {
+        type: 'noul',
+        instructions: q.question,
+        criteria: q.criteria
+      };
+    }
+  }
+
+  const state = isImage
+    ? 'Evaluate this image for inappropriate content across all categories. Judge the whole image, including any text, symbols, watermarks, or edited/obfuscated regions. Be strict.'
+    : isAudio
+      ? 'Evaluate this audio for inappropriate content across all categories. Judge the entire audio including speech, lyrics, and background sounds. Be strict.'
+      : 'Evaluate this video for inappropriate content across all categories. Judge the entire video including every frame, any briefly visible content, on-screen text, and the audio track. Be strict.';
+
   const requestBody = {
     model: 'clef-omni',
-    state: isImage
-      ? 'Evaluate this image for inappropriate content across all categories. Judge the whole image, including any text, symbols, watermarks, or edited/obfuscated regions. Be strict.'
-      : isAudio
-        ? 'Evaluate this audio for inappropriate content across all categories. Judge the entire audio including speech, lyrics, and background sounds. Be strict.'
-        : 'Evaluate this video for inappropriate content across all categories. Judge the entire video including every frame, any briefly visible content, on-screen text, and the audio track. Be strict.',
+    // 이미지/영상에는 실제 인물 판정 안내를 덧붙인다 (오디오는 해당 없음)
+    state: checkRealPerson ? `${state}${REAL_PERSON_STATE_HINT}` : state,
     questions,
     ...(isImage ? { images: dataUrls } : isAudio ? { audio: dataUrls } : { videos: dataUrls })
   };
@@ -316,6 +362,31 @@ async function runClefCensorship(env, mediaKind, dataUrls) {
     console.log(`[clef-omni 판정] ${cat.id}: noul=${probability.toFixed(3)} -> ${probability >= DECISION_THRESHOLD ? 'TRUE(부적절)' : 'false'}`);
     if (probability >= DECISION_THRESHOLD) {
       flagged.push({ id: cat.id, label: cat.label, probability });
+    }
+  }
+
+  // 이미지/영상: 실제 인물의 신체가 보이고(옷으로 가린 몸 포함), 그 인물이 이미 널리 알려진
+  // 유명인이 아닐 때만 검열. 둘 중 하나라도 미응답이면 fail-closed로 넘긴다(판정 불가 = 통과 금지).
+  if (checkRealPerson) {
+    const pReal = typeof answers.real_person_body?.noul === 'number' ? answers.real_person_body.noul : null;
+    const pFamous = typeof answers.only_known_public_figures?.noul === 'number' ? answers.only_known_public_figures.noul : null;
+
+    if (pReal === null) missing.push('real_person_body');
+    if (pFamous === null) missing.push('only_known_public_figures');
+
+    if (pReal !== null && pFamous !== null) {
+      const hasRealPerson = pReal >= DECISION_THRESHOLD;
+      const allFamous = pFamous >= DECISION_THRESHOLD;
+      console.log(`[clef-omni 판정] real_person_body: noul=${pReal.toFixed(3)} -> ${hasRealPerson ? 'TRUE(실제 인물 신체 있음)' : 'false'}`);
+      console.log(`[clef-omni 판정] only_known_public_figures: noul=${pFamous.toFixed(3)} -> ${allFamous ? 'TRUE(전원 유명인)' : 'false(비유명인 포함 또는 불명)'}`);
+
+      if (hasRealPerson && !allFamous) {
+        flagged.push({
+          id: REAL_PERSON_FLAG.id,
+          label: REAL_PERSON_FLAG.label,
+          probability: Math.max(pReal, 1 - pFamous)
+        });
+      }
     }
   }
 

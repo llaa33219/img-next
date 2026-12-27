@@ -3,6 +3,9 @@ import { handleImageCensorship, handleVideoCensorship, handleAudioCensorship } f
 
 const CATS = ['nudity','partial_nudity','violence','gore','drugs','hate',
               'harassment','self_harm','illegal','spam','child_exploitation','extremist'];
+// 이미지/영상 전용 실제 인물 판정 질문 (censorship.js의 REAL_PERSON_QUESTIONS와 같은 키)
+const REAL_PERSON_Q = ['real_person_body', 'only_known_public_figures'];
+const ALL_Q = [...CATS, ...REAL_PERSON_Q];
 
 let passed = 0, failed = 0;
 function check(name, cond, extra='') {
@@ -56,15 +59,23 @@ function mockAI(answerFactory) {
       run: async (model, body) => {
         if (!body || body.model !== 'clef-omni') throw new Error('bad model selector');
         if (!body.state) throw new Error('missing state');
-        if (!body.questions || Object.keys(body.questions).length !== 12) throw new Error('bad questions');
+        // 이미지/영상은 실제 인물 질문 2개가 추가되어 14개, 오디오는 12개
+        const wantQuestions = body.audio ? 12 : 14;
+        if (!body.questions || Object.keys(body.questions).length !== wantQuestions) throw new Error('bad questions');
         return { model: 'clef-omni', answers: answerFactory(body), usage: { input_tokens: 10, output_tokens: 1 } };
       }
     }
   };
 }
 
-const allFalse = () => Object.fromEntries(CATS.map(c => [c, { type:'noul', noul: 0.05 }]));
-const allTrue  = () => Object.fromEntries(CATS.map(c => [c, { type:'noul', noul: 0.97 }]));
+const allFalse = () => Object.fromEntries(ALL_Q.map(c => [c, { type:'noul', noul: 0.05 }]));
+const allTrue  = () => Object.fromEntries(ALL_Q.map(c => [c, { type:'noul', noul: 0.97 }]));
+// 실제 인물 관련 응답만 지정하고 나머지는 false로 채우는 헬퍼
+const withRealPerson = (real, famous) => ({
+  ...allFalse(),
+  real_person_body: { type:'noul', noul: real },
+  only_known_public_figures: { type:'noul', noul: famous }
+});
 
 // 최소 유효 이미지 (1x1 PNG)
 const PNG_1PX = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==';
@@ -255,7 +266,13 @@ function pngFile(bytes = 64) { return file('image/png', bytes, 'a.png'); }
   const env = { ...mockConverter(() => imageParts()), AI: { run: async (m,b)=>{ captured=b; return { model:'clef-omni', answers: allFalse(), usage:{input_tokens:1,output_tokens:1} }; }}};
   await handleImageCensorship(pngFile(), env);
   const q = captured.questions;
-  check('12개 질문', Object.keys(q).length === 12);
+  check('이미지: 14개 질문(기본 12 + 실제 인물 2)', Object.keys(q).length === 14, String(Object.keys(q).length));
+  check('실제 인물 질문 2개 포함', REAL_PERSON_Q.every(k => q[k]?.type === 'noul'), JSON.stringify(Object.keys(q)));
+  check('실제 인물 질문에 instructions/criteria', REAL_PERSON_Q.every(k => typeof q[k]?.instructions === 'string' && q[k].instructions.length > 0 && q[k].criteria?.true && q[k].criteria?.false));
+  check('실제 인물 질문에 옷으로 가린 몸 포함 안내', q.real_person_body?.instructions.includes('clothed'), q.real_person_body?.instructions);
+  check('실제 인물 질문에 일러스트/그림 제외 안내', q.real_person_body?.instructions.includes('illustrations') && q.real_person_body?.instructions.includes('photorealistic artwork'), q.real_person_body?.instructions);
+  check('유명인 질문에 불확실하면 false 안내', q.only_known_public_figures?.instructions.includes('unsure'), q.only_known_public_figures?.instructions);
+  check('state에 실제 인물 판정 안내', String(captured.state).includes('real-person questions'), String(captured.state));
   check('모두 noul', Object.values(q).every(x => x.type === 'noul'));
   check('모두 instructions 존재', Object.values(q).every(x => typeof x.instructions === 'string' && x.instructions.length > 0));
   check('모두 criteria.true/false', Object.values(q).every(x => x.criteria && x.criteria.true && x.criteria.false));
@@ -280,7 +297,9 @@ function pngFile(bytes = 64) { return file('image/png', bytes, 'a.png'); }
   check('images 미사용', captured?.images === undefined);
   check('videos 미사용', captured?.videos === undefined);
   check('오디오용 state 문구', typeof captured?.state === 'string' && captured.state.startsWith('Evaluate this audio for inappropriate content'), String(captured?.state).slice(0,60));
-  check('12개 질문 유지', captured?.questions && Object.keys(captured.questions).length === 12);
+  check('오디오: 12개 질문 유지(실제 인물 질문 없음)', captured?.questions && Object.keys(captured.questions).length === 12, String(Object.keys(captured?.questions ?? {}).length));
+  check('오디오: 실제 인물 질문 미포함', REAL_PERSON_Q.every(k => captured?.questions?.[k] === undefined), JSON.stringify(Object.keys(captured?.questions ?? {})));
+  check('오디오: state에 실제 인물 안내 없음', !String(captured?.state).includes('real-person questions'), String(captured?.state));
 }
 
 // --- 24. 부적절 오디오 → 거부 ---
@@ -350,6 +369,101 @@ function pngFile(bytes = 64) { return file('image/png', bytes, 'a.png'); }
   }}};
   const r2 = await handleAudioCensorship(file('audio/mpeg', 64, 'a.mp3'), few);
   check('4개 이하(3개)는 모두 전달', r2.ok === true && captured.audio.length === 3, String(captured?.audio?.length));
+}
+
+// --- 28. 실제 인물(비유명인) 신체 검열 — 이미지 ---
+{
+  console.log('\n[28] 실제 인물 신체 + 비유명인 → 거부 (이미지)');
+  const r = await handleImageCensorship(pngFile(), mockAI(() => withRealPerson(0.93, 0.04)));
+  check('ok=false', r.ok === false, JSON.stringify(r));
+  const body = JSON.parse(await r.response.text());
+  check('실제 인물 사유 포함', body.error.includes('실제 인물'), body.error);
+  check('status 400', r.response.status === 400);
+}
+{
+  console.log('\n[28b] 실제 인물이지만 전원 유명인 → 통과');
+  const r = await handleImageCensorship(pngFile(), mockAI(() => withRealPerson(0.93, 0.96)));
+  check('ok=true', r.ok === true, JSON.stringify(r));
+}
+{
+  console.log('\n[28c] 실제 인물 아님(일러스트/그림) → 통과');
+  const r = await handleImageCensorship(pngFile(), mockAI(() => withRealPerson(0.03, 0.02)));
+  check('ok=true', r.ok === true, JSON.stringify(r));
+}
+{
+  console.log('\n[28d] 옷으로 가린 몸만 보이는 비유명인 → 거부');
+  const r = await handleImageCensorship(pngFile(), mockAI(() => withRealPerson(0.81, 0.1)));
+  check('ok=false', r.ok === false, JSON.stringify(r));
+  const body = JSON.parse(await r.response.text());
+  check('실제 인물 사유 포함', body.error.includes('실제 인물'), body.error);
+}
+{
+  console.log('\n[28e] 임계값 경계 (0.5)');
+  const hi = await handleImageCensorship(pngFile(), mockAI(() => withRealPerson(0.5, 0.49)));
+  check('실제 인물 0.5 + 유명인 0.49 → 거부', hi.ok === false, JSON.stringify(hi));
+  const lo = await handleImageCensorship(pngFile(), mockAI(() => withRealPerson(0.49, 0.02)));
+  check('실제 인물 0.49 → 통과', lo.ok === true, JSON.stringify(lo));
+  const fam = await handleImageCensorship(pngFile(), mockAI(() => withRealPerson(0.99, 0.5)));
+  check('유명인 0.5(경계 포함) → 통과', fam.ok === true, JSON.stringify(fam));
+}
+{
+  console.log('\n[28f] 다른 카테고리와 함께 걸리면 사유 모두 포함');
+  const r = await handleImageCensorship(pngFile(), mockAI(() => ({
+    ...withRealPerson(0.9, 0.05), violence: { type:'noul', noul: 0.88 }
+  })));
+  check('ok=false', r.ok === false, JSON.stringify(r));
+  const body = JSON.parse(await r.response.text());
+  check('실제 인물 + 폭력 사유 모두', body.error.includes('실제 인물') && body.error.includes('폭력'), body.error);
+}
+{
+  console.log('\n[28g] 실제 인물 질문 미응답 → fail-closed 거부');
+  const a = allFalse(); delete a.real_person_body;
+  const r1 = await handleImageCensorship(pngFile(), mockAI(() => a));
+  check('real_person_body 누락 → 거부', r1.ok === false, JSON.stringify(r1));
+  const b1 = JSON.parse(await r1.response.text());
+  check('해석 불가 메시지', b1.error.includes('확인할 수 없어'), b1.error);
+
+  const b = allFalse(); delete b.only_known_public_figures;
+  const r2 = await handleImageCensorship(pngFile(), mockAI(() => b));
+  check('only_known_public_figures 누락 → 거부', r2.ok === false, JSON.stringify(r2));
+}
+
+// --- 29. 실제 인물(비유명인) 신체 검열 — 영상 ---
+{
+  console.log('\n[29] 실제 인물 신체 + 비유명인 → 거부 (영상)');
+  const env = { ...mockConverter(() => videoParts(1, 10), { kind: 'video' }), AI: { run: async () => ({
+    model:'clef-omni', answers: withRealPerson(0.87, 0.03), usage:{input_tokens:1,output_tokens:1} }) }};
+  const r = await handleVideoCensorship(file('video/mp4', 64, 'a.mp4'), env);
+  check('ok=false', r.ok === false, JSON.stringify(r));
+  const body = JSON.parse(await r.response.text());
+  check('실제 인물 사유 포함', body.error.includes('실제 인물'), body.error);
+  check('status 400', r.response.status === 400);
+}
+{
+  console.log('\n[29b] 영상: 실제 인물이지만 전원 유명인 → 통과');
+  const env = { ...mockConverter(() => videoParts(1, 10), { kind: 'video' }), AI: { run: async () => ({
+    model:'clef-omni', answers: withRealPerson(0.87, 0.92), usage:{input_tokens:1,output_tokens:1} }) }};
+  const r = await handleVideoCensorship(file('video/mp4', 64, 'a.mp4'), env);
+  check('ok=true', r.ok === true, JSON.stringify(r));
+}
+{
+  console.log('\n[29c] 영상: 실제 인물 질문 미응답 → fail-closed 거부');
+  const noRealPersonAnswers = allFalse();
+  delete noRealPersonAnswers.real_person_body;
+  delete noRealPersonAnswers.only_known_public_figures;
+  const env = { ...mockConverter(() => videoParts(1, 10), { kind: 'video' }), AI: { run: async () => ({
+    model:'clef-omni', answers: noRealPersonAnswers, usage:{input_tokens:1,output_tokens:1} }) }};
+  const r = await handleVideoCensorship(file('video/mp4', 64, 'a.mp4'), env);
+  check('ok=false', r.ok === false, JSON.stringify(r));
+}
+
+// --- 30. 오디오는 실제 인물 검열 대상이 아님 ---
+{
+  console.log('\n[30] 오디오: 실제 인물 응답이 있어도 검열하지 않음');
+  const env = { ...mockConverter(() => audioParts(1, 100), { kind: 'audio' }), AI: { run: async () => ({
+    model:'clef-omni', answers: withRealPerson(0.99, 0.01), usage:{input_tokens:1,output_tokens:1} }) }};
+  const r = await handleAudioCensorship(file('audio/mpeg', 64, 'a.mp3'), env);
+  check('ok=true', r.ok === true, JSON.stringify(r));
 }
 
 console.log(`\n===== ${passed} passed, ${failed} failed =====`);
