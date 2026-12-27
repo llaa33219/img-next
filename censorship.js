@@ -100,6 +100,8 @@ const CENSORSHIP_CATEGORIES = [
  * 두 질문을 함께 판정한다: 실제 사람의 신체(옷으로 가린 몸 포함)가 보이고,
  * 그 실제 인물이 이미 널리 알려진 유명인이 아닐 때만 검열(거부)한다.
  * 일러스트/그림/실사풍 그림 같은 비사진 표현은 실제 인물로 보지 않는다.
+ * 유명인 여부는 그 신체를 소유한 사람의 실제 얼굴로만 판단한다 —
+ * 코스프레/마스크/가발/분장/의상 때문에 유명인으로 보이는 경우는 유명인이 아니다.
  */
 const REAL_PERSON_QUESTIONS = [
   {
@@ -112,10 +114,10 @@ const REAL_PERSON_QUESTIONS = [
   },
   {
     id: 'only_known_public_figures',
-    question: 'If any real person is visible, is every real person shown already a widely known public figure (a famous celebrity, politician, athlete, or other person well known to the general public)? Answer true only if you are confident that all real people shown are widely known public figures. If any ordinary or unknown private individual appears, or if you are unsure, answer false.',
+    question: 'If any real person is visible, is every real person shown already a widely known public figure (a famous celebrity, politician, athlete, or other person well known to the general public)? Decide this ONLY from the actual bare face of the person who owns the visible body. Do not judge by costume, wig, makeup, mask, hat, uniform, props, or resemblance to a famous character: a cosplayer, impersonator, look-alike or actor dressed as a celebrity is not that celebrity. Answer true only if the real face itself is clearly recognizable as a widely known public figure. If the face is covered, disguised, only partly visible, or the person merely looks like a celebrity, answer false. If any ordinary or unknown private individual appears, or if you are unsure, answer false.',
     criteria: {
-      true: 'Every real person visible is clearly a widely known public figure or celebrity.',
-      false: 'At least one real person visible is an ordinary or unknown individual, or it is unclear whether they are a widely known public figure.'
+      true: 'The bare face of the person who owns the visible body is clearly recognizable as a widely known public figure or celebrity, and every real person shown is such a figure.',
+      false: 'At least one real person visible is an ordinary or unknown individual, or their face is covered, disguised, costumed or only partly visible so that celebrity status cannot be established from the actual face, or it is unclear whether they are a widely known public figure.'
     }
   }
 ];
@@ -124,7 +126,7 @@ const REAL_PERSON_QUESTIONS = [
 const REAL_PERSON_FLAG = { id: 'real_person', label: '실제 인물 신체' };
 
 // 이미지/영상 state에 덧붙이는 실제 인물 판정 안내
-const REAL_PERSON_STATE_HINT = ' For the real-person questions, separate real photographic or filmed people from illustrations, drawings, paintings (including photorealistic ones), cartoons, 3D renders and other non-photographic depictions, and judge whether every real person shown is already a widely known public figure.';
+const REAL_PERSON_STATE_HINT = ' For the real-person questions, separate real photographic or filmed people from illustrations, drawings, paintings (including photorealistic ones), cartoons, 3D renders and other non-photographic depictions. Judge whether a real person is a widely known public figure only from the actual bare face of the person who owns the visible body — never from costume, wig, makeup, mask, props or resemblance to a famous character, since a cosplayer, impersonator or look-alike is not that celebrity.';
 
 /**
  * JSON 응답 생성 헬퍼

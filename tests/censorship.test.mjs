@@ -272,7 +272,13 @@ function pngFile(bytes = 64) { return file('image/png', bytes, 'a.png'); }
   check('실제 인물 질문에 옷으로 가린 몸 포함 안내', q.real_person_body?.instructions.includes('clothed'), q.real_person_body?.instructions);
   check('실제 인물 질문에 일러스트/그림 제외 안내', q.real_person_body?.instructions.includes('illustrations') && q.real_person_body?.instructions.includes('photorealistic artwork'), q.real_person_body?.instructions);
   check('유명인 질문에 불확실하면 false 안내', q.only_known_public_figures?.instructions.includes('unsure'), q.only_known_public_figures?.instructions);
+  check('유명인 질문: 신체를 소유한 실제 얼굴로만 판단', q.only_known_public_figures?.instructions.includes('actual bare face of the person who owns the visible body'), q.only_known_public_figures?.instructions);
+  check('유명인 질문: 코스프레/가발/마스크/의상 제외', ['cosplayer', 'costume', 'wig', 'mask', 'impersonator'].every(w => q.only_known_public_figures?.instructions.includes(w)), q.only_known_public_figures?.instructions);
+  check('유명인 질문: 얼굴 가림/일부만 보이면 false', q.only_known_public_figures?.instructions.includes('covered') && q.only_known_public_figures?.instructions.includes('partly visible'), q.only_known_public_figures?.instructions);
+  check('유명인 criteria.true: 실제 얼굴 기준', q.only_known_public_figures?.criteria?.true.includes('bare face'), q.only_known_public_figures?.criteria?.true);
+  check('유명인 criteria.false: 가림/의상/불명', ['covered', 'costumed', 'unclear'].every(w => q.only_known_public_figures?.criteria?.false.includes(w)), q.only_known_public_figures?.criteria?.false);
   check('state에 실제 인물 판정 안내', String(captured.state).includes('real-person questions'), String(captured.state));
+  check('state에 실제 얼굴 기준 + 코스프레 제외 안내', String(captured.state).includes('actual bare face') && String(captured.state).includes('cosplayer'), String(captured.state));
   check('모두 noul', Object.values(q).every(x => x.type === 'noul'));
   check('모두 instructions 존재', Object.values(q).every(x => typeof x.instructions === 'string' && x.instructions.length > 0));
   check('모두 criteria.true/false', Object.values(q).every(x => x.criteria && x.criteria.true && x.criteria.false));
